@@ -14,19 +14,23 @@ static uint64_t relocated_worker(const struct fpkg_firmware_profile *profile)
          + (profile->worker - profile->mailbox);
 }
 
-/* 14.42 ppfs_cleanup_kthread_resume, immediately after the ppfs_update helper
- * (probed at mailbox-relative 0xffffffff80581af0). Synthetic-plaintext mounts
- * have no SBL key pair, so they must NOT enter the native
- * ppfs_update_cmac_and_sbl_handle path (does not return on 14.42); this native
- * cleanup entry actually wakes the parked ScePprPfsResumeWorker kthread.
- * Firmware-specific: return 0 on anything but 14.42. */
+/* ppfs_cleanup_kthread_resume, immediately after the ppfs_update helper
+ * (found on 14.42 at mailbox-relative 0xffffffff80581af0, delta +0x470).
+ * Synthetic-plaintext mounts have no SBL key pair, so they must NOT enter the
+ * native ppfs_update_cmac_and_sbl_handle path (does not return for them);
+ * this native cleanup entry actually wakes the parked ScePprPfsResumeWorker
+ * kthread. Present with the same prologue and the same +0x188/+0x1a0/+0x198
+ * offsets on every supported firmware's kernel ELF (14.20 excepted: it
+ * reuses 14.22's delta, unverified on that kernel), so every profile carries
+ * its own delta from mailbox instead of gating on 14.42 alone.
+ * Credit for locating the function on 14.42: Zha0yuE. */
 static uint64_t relocated_ppfs_cleanup_kthread_resume(
     const struct fpkg_firmware_profile *profile)
 {
-    if(profile->firmware != 0x1442U)
+    if(!profile->cleanup_kthread_resume_delta)
         return 0;
     return (uint64_t)(uintptr_t)sceSblServiceMailbox
-         + (UINT64_C(0xffffffff80581af0) - profile->mailbox);
+         + profile->cleanup_kthread_resume_delta;
 }
 
 /* The UELF runs at CPL3. Arrange for the intercepted getppid syscall to
