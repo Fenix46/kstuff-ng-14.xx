@@ -8,10 +8,19 @@
 extern char sceSblServiceMailbox[];
 extern char syscall_after[];
 
-static uint64_t relocated_worker(const struct fpkg_firmware_profile *profile)
+/* 14.42 ppfs_cleanup_kthread_resume, immediately after the ppfs_update helper
+ * (probed at mailbox-relative 0xffffffff80581af0). Synthetic-plaintext mounts
+ * have no SBL key pair, so they must NOT enter the native
+ * ppfs_update_cmac_and_sbl_handle path (does not return on 14.42); this native
+ * cleanup entry actually wakes the parked ScePprPfsResumeWorker kthread.
+ * Firmware-specific: return 0 on anything but 14.42. */
+static uint64_t relocated_ppfs_cleanup_kthread_resume(
+    const struct fpkg_firmware_profile *profile)
 {
+    if(profile->firmware != 0x1442U)
+        return 0;
     return (uint64_t)(uintptr_t)sceSblServiceMailbox
-         + (profile->worker - profile->mailbox);
+         + (UINT64_C(0xffffffff80581af0) - profile->mailbox);
 }
 
 /* The UELF runs at CPL3. Arrange for the intercepted getppid syscall to
@@ -70,9 +79,25 @@ int try_schedule_fpkg_resume_worker(uint64_t *regs, const uint64_t *args,
         error = copy_u64_to_kernel(regs[RDI] + td_retval, 0);
         if(!error)
         {
-            regs[RDI] = context;
-            regs[RIP] = relocated_worker(profile);
-            return 1;
+            /* Synthetic-plaintext mounts use sentinel handles (0xfffffffd/
+             * 0xfffffffc) never registered with SBE. Retire the deferred
+             * request (clear pending) so the resumed kthread cannot replay the
+             * unsupported native key-unregister path, then jump to the native
+             * PPR cleanup-resume entry, which wakes the parked worker instead
+             * of only clearing its suspend flag. Credit: Zha0yuE. */
+            const uint8_t no_pending = 0;
+            error = copy_to_kernel(context + profile->pending_offset,
+                                   &no_pending, sizeof(no_pending));
+            uint64_t resume_target =
+                relocated_ppfs_cleanup_kthread_resume(profile);
+            if(!error && resume_target)
+            {
+                regs[RDI] = context;
+                regs[RIP] = resume_target;
+                return 1;
+            }
+            if(!error)
+                error = ENOSYS;
         }
     }
     regs[RAX] = error;
