@@ -1197,8 +1197,11 @@ static void poll_power_gate_request(struct power_monitor_state *monitor,
             monitor->validation_required = 1;
             return;
         }
-        klog_printf("kstuff-ng: fpkg-resume: no retained FPKG mounts\n");
-        complete_resume_gate_request(monitor, 1);
+        /* The patch is reinstalled after every wake, also without a retained
+         * mount. Keep holding app resume until that is done: releasing the
+         * gate here lets a suspended app collide with the A53 transaction. */
+        klog_printf("kstuff-ng: fpkg-resume: no retained FPKG mounts; holding app resume\n");
+        monitor->validation_required = 1;
         return;
     }
     if(monitor->resume_mount_count && count != monitor->resume_mount_count)
