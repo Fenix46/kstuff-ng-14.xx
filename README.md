@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.4-a78bfa?style=for-the-badge&labelColor=171b2b" alt="ElKerninoStuff 0.1.4">
+  <img src="https://img.shields.io/badge/version-0.1.5-a78bfa?style=for-the-badge&labelColor=171b2b" alt="ElKerninoStuff 0.1.5">
   <a href="#compatibility"><img src="https://img.shields.io/badge/PS5-14.23_no--TF-67e8f9?style=for-the-badge&labelColor=171b2b" alt="PS5 firmware 14.23 no-TF - see compatibility"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-c4b5fd?style=for-the-badge&labelColor=171b2b" alt="GPL-3.0 license"></a>
 </p>
@@ -23,7 +23,7 @@
 
 ---
 
-**ElKerninoStuff 0.1.4** is a community continuation and rebrand of **[kstuff-ng](https://github.com/EchoStretch/kstuff-ng)**, built on **[sleirsgoevy's original kstuff](https://github.com/sleirsgoevy/ps4jb-payloads/tree/bd-jb)** in the `bd-jb` branch of `ps4jb-payloads`. The project keeps the FPKG/FSELF kernel and shell patch architecture of its historical kstuff-ng creators and maintainers while continuing development in this branch.
+**ElKerninoStuff 0.1.5** is a community continuation and rebrand of **[kstuff-ng](https://github.com/EchoStretch/kstuff-ng)**, built on **[sleirsgoevy's original kstuff](https://github.com/sleirsgoevy/ps4jb-payloads/tree/bd-jb)** in the `bd-jb` branch of `ps4jb-payloads`. The project keeps the FPKG/FSELF kernel and shell patch architecture of its historical kstuff-ng creators and maintainers while continuing development in this branch.
 
 ## What it does
 
@@ -74,7 +74,7 @@ Compare the calculated hash with the first field in the accompanying `kstuff.elf
 
 ## Compatibility
 
-**ElKerninoStuff 0.1.4** is the 14.23 no-TF continuation of kstuff-ng. On retail PS5 14.23 it deploys the alias-L2/DMA A53 bootstrap, the no-TF FPKG P2 hooks, and the no-TF FSELF P3 hooks. FPKG installation and a Minecraft `PPSA17221` 01.059.000 launch have been verified on retail hardware; other titles and older firmware paths inherit their upstream kstuff-ng status.
+**ElKerninoStuff 0.1.5** is the 14.23 no-TF continuation of kstuff-ng. On retail PS5 14.23 it deploys the alias-L2/DMA A53 bootstrap, the no-TF FPKG P2 hooks, and the no-TF FSELF P3 hooks. FPKG installation and a Minecraft `PPSA17221` 01.059.000 launch have been verified on retail hardware; other titles and older firmware paths inherit their upstream kstuff-ng status.
 
 The 14.xx alias-L2 bootstrap uses an event-driven race spin instead of fixed 8 s spins, a merged A53 pre-read for the L1/L2/dispatch window, a combined exec/dispatch readback and no redundant cache-eviction read. The author measured FPKG patch installation dropping from about 51 s to about 20 s on a retail PS5.
 
@@ -204,7 +204,7 @@ For [bug reports](https://github.com/EchoStretch/kstuff-ng/issues), include the 
 
 ## Credits
 
-**ElKerninoStuff 0.1.4** is a community continuation and rebrand of **kstuff-ng**, itself built on sleirsgoevy's original kstuff.
+**ElKerninoStuff 0.1.5** is a community continuation and rebrand of **kstuff-ng**, itself built on sleirsgoevy's original kstuff.
 
 **Historical kstuff-ng creators and maintainers** — the people who built and maintained the project ElKerninoStuff is based on:
 
@@ -214,10 +214,12 @@ For [bug reports](https://github.com/EchoStretch/kstuff-ng/issues), include the 
 - **[drakmor](https://github.com/drakmor)** — integration and code cleanup
 - **[Pharaoh2k](https://github.com/Pharaoh2k)**, **[ArkSama](https://github.com/ArkSama)**, **[Fuuko](https://github.com/AsakuraFuuko)** — core contributors and historical maintainers
 - **[eymenhuda](https://github.com/eymenhuda)** — faster 14.xx alias-L2 FPKG patch installation (event-driven race spin, merged A53 reads/readbacks and timing diagnostics; PR #17)
+- **[Pyro1992](https://github.com/Pyro1992)** — rest-mode wake fix for an open FPKG game on 14.42 (PR #28)
+- **[Zha0yuE](https://github.com/Zha0yuE)** — root cause and fix for the 14.42 resume worker underlying PR #28, later generalized to every supported firmware
 
 Additional thanks to **[zecoxao](https://github.com/zecoxao)**, **[flatz](https://github.com/flatz)**, **[idlesauce](https://github.com/idlesauce)**, **[buzzer-re](https://github.com/buzzer-re)**, **[Al-Azif](https://github.com/Al-Azif)**, and everyone who contributed code, testing, and fixes to the historical project.
 
-**ElKerninoStuff 0.1.4 maintainers:** **[Fenix46](https://github.com/Fenix46)** and **BreadJS**.
+**ElKerninoStuff 0.1.5 maintainers:** **[Fenix46](https://github.com/Fenix46)** and **BreadJS**.
 
 Related work: [kstuff-lite](https://github.com/EchoStretch/kstuff-lite). Crypto dependencies: [BearSSL](https://www.bearssl.org/) and [Intel ISA-L Crypto](https://github.com/intel/isa-l_crypto).
 
