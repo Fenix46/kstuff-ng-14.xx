@@ -68,6 +68,15 @@ __asm__(".text\n"
 
 static pthread_mutex_t g_fpkg_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int g_patch_installed;
+/* Set once the static kernel FPKG patch has been successfully installed and
+ * is believed to still be resident in kernel RAM. Unlike g_patch_installed
+ * (which is cleared on every suspend to close the readiness gate), this
+ * survives a suspend/resume cycle: rest mode is suspend-to-RAM, so the
+ * patched kernel pages persist. It is cleared only when the patch is known
+ * to be gone or uncertain (reboot required). Used to reuse the resident
+ * patch on a no-mount resume instead of re-driving the A53 page-table race,
+ * which deadlocks in-kernel on the first wake per boot. */
+static int g_patch_resident;
 static int g_fpkg_reboot_required;
 static pthread_t g_power_monitor_thread;
 static int g_power_monitor_started;
@@ -621,8 +630,11 @@ static int run_install_locked(void)
     if(result != FPKG_PATCH_SUCCESS && fpkg_has_critical_notification())
         result = FPKG_PATCH_REBOOT_REQUIRED;
     g_patch_installed = result == 0;
+    if(result == 0)
+        g_patch_resident = 1;
     if(result == FPKG_PATCH_REBOOT_REQUIRED)
     {
+        g_patch_resident = 0;
         g_fpkg_reboot_required = 1;
         if(!fpkg_has_critical_notification())
             fpkg_notify_critical("[!] CRITICAL FPKG install error: A53 state may be modified; reboot is required before another attempt");
@@ -735,11 +747,25 @@ static int fpkg_manager_suspend(void)
 
 static int fpkg_manager_resume(struct power_monitor_state *monitor)
 {
-    int reuse = monitor->patch_reuse == FPKG_PATCH_REUSE_REJECTED &&
-                !monitor->early_resume_failed && !monitor->resume_mount_count;
+    /* The A53 page-table race (a53_transport_alias_race_1423) deadlocks
+     * in-kernel the first time it is re-driven after a wake from rest (seen
+     * on 14.42: the third race, the R-X exec alias, launches and never
+     * returns, hanging the console). A clean rejected PREPARE already lets us
+     * reuse the resident patch; extend that to the common no-mount resume.
+     * With no retained FPKG mounts there is no per-mount key/worker state to
+     * rebuild, and the static kernel patch survives suspend-to-RAM, so
+     * reusing it is both correct and avoids the hang. If the patch were in
+     * fact gone, FPKG support is simply off until the next cold boot, which
+     * is strictly better than an unrecoverable wake hang. */
+    int reuse = !monitor->early_resume_failed && !monitor->resume_mount_count &&
+                (monitor->patch_reuse == FPKG_PATCH_REUSE_REJECTED ||
+                 (g_patch_resident && !g_fpkg_reboot_required));
+    int reuse_rejected = monitor->patch_reuse == FPKG_PATCH_REUSE_REJECTED;
     monitor->patch_reuse = FPKG_PATCH_REUSE_NONE;
     klog_printf("kstuff-ng: fpkg-resume: %s\n",
-                reuse ? "preparation rejected; reusing verified FPKG patch"
+                reuse ? (reuse_rejected
+                         ? "preparation rejected; reusing verified FPKG patch"
+                         : "no retained mounts; reusing resident FPKG patch")
                       : "manager: validation begin");
     int result = restore_fpkg_ready(monitor->event_flag, reuse);
     if(!result)
