@@ -51,6 +51,8 @@ enum {
     FPKG_CONTROL_PATCH_READY = KSTUFF_FPKG_CONTROL_PATCH_READY,
     FPKG_CONTROL_QUERY_ACTIVE = KSTUFF_FPKG_CONTROL_QUERY_ACTIVE,
     FPKG_SCOPE_KIND_MASK = 0xff,
+    /* Made for one unmount syscall that ShellCore issued outside its wrappers; ends at that syscall's exit. */
+    FPKG_SCOPE_TEMP = 0x100,
     FPKG_SCOPE_DEPTH_SHIFT = 32,
 };
 
@@ -400,6 +402,8 @@ static int enter_fpkg_scope(uint64_t td, uint64_t kind)
 
 #if KSTUFF_FPKG_P2
 static void fpkg_p2_release_scope(struct kstuff_fpkg_scope* scope);
+static struct kstuff_fpkg_scope* fpkg_p2_scope_slot(uint64_t td);
+static int fpkg_p2_scope_is_temp(const struct kstuff_fpkg_scope* scope);
 #endif
 
 static int leave_fpkg_scope(uint64_t td, uint64_t kind)
@@ -439,6 +443,29 @@ static int leave_fpkg_scope(uint64_t td, uint64_t kind)
     return EPERM;
 }
 
+#if KSTUFF_FPKG_P2
+/*
+ * ShellCore's failed-launch cleanup unmounts the game outside its wrappers, or
+ * inside the mount wrapper.  Stock ClearKey rejects kstuff's handles, and the
+ * kernel then retries the forced unmount forever, so these need the hook too.
+ * Returns the scope kind to use, 0 to leave the syscall alone.
+ */
+static uint64_t fpkg_p2_unscoped_unmount(uint64_t td, uint64_t kind)
+{
+    const int plaintext = has_fpkg_plaintext_key_pair();
+    if(!plaintext && !__atomic_load_n(&shared_area.ready_mask, __ATOMIC_ACQUIRE))
+        return 0;
+    if(kind)
+        return kind;
+    // The unmounted image is unknown here; the FPKG kind also takes the synthetic key indices back.
+    kind = plaintext ? KSTUFF_FPKG_SCOPE_FPKG_UNMOUNT : KSTUFF_FPKG_SCOPE_GAME_UNMOUNT;
+    if(enter_fpkg_scope(td, kind))
+        return 0;
+    __atomic_fetch_or(&fpkg_p2_scope_slot(td)->state, FPKG_SCOPE_TEMP, __ATOMIC_ACQ_REL);
+    return kind;
+}
+#endif
+
 int current_fpkg_syscall_scope(int is_nmount, int* is_fpkg)
 {
     uint64_t td;
@@ -450,6 +477,13 @@ int current_fpkg_syscall_scope(int is_nmount, int* is_fpkg)
                 || kind == KSTUFF_FPKG_SCOPE_FPKG_MOUNT)
                 : (kind == KSTUFF_FPKG_SCOPE_GAME_UNMOUNT
                 || kind == KSTUFF_FPKG_SCOPE_FPKG_UNMOUNT);
+#if KSTUFF_FPKG_P2
+    if(!allowed && !is_nmount)
+    {
+        kind = fpkg_p2_unscoped_unmount(td, kind);
+        allowed = kind != 0;
+    }
+#endif
     if(!allowed)
         return 0;
     if(is_fpkg)
@@ -2519,10 +2553,12 @@ static int fpkg_p2_arm(struct kstuff_fpkg_scope* scope, uint64_t locks)
     {
         __atomic_fetch_add(&shared_area.gp_probe.arm_calls, 1,
                            __ATOMIC_RELAXED);
-        KLOGK(KLOGK_ROUTINE, "P2 arm locks=0x%lx td=%lx sbl=%lu kms=%lu", added,
-              __atomic_load_n(&scope->td, __ATOMIC_RELAXED),
-              __atomic_load_n(&shared_area.gp_probe.armed, __ATOMIC_RELAXED),
-              __atomic_load_n(&shared_area.gp_probe.idx_armed, __ATOMIC_RELAXED));
+        // Closing one game makes ShellCore issue ~70 unscoped unmounts; only those that reach ClearKey are worth a line.
+        if(!fpkg_p2_scope_is_temp(scope))
+            KLOGK(KLOGK_ROUTINE, "P2 arm locks=0x%lx td=%lx sbl=%lu kms=%lu", added,
+                  __atomic_load_n(&scope->td, __ATOMIC_RELAXED),
+                  __atomic_load_n(&shared_area.gp_probe.armed, __ATOMIC_RELAXED),
+                  __atomic_load_n(&shared_area.gp_probe.idx_armed, __ATOMIC_RELAXED));
     }
     fpkg_p2_rearm();
     return 1;
@@ -2539,8 +2575,9 @@ static void fpkg_p2_disarm_scope(struct kstuff_fpkg_scope* scope, uint64_t mask)
         return;
     __atomic_fetch_add(&shared_area.gp_probe.disarm_calls, 1,
                        __ATOMIC_RELAXED);
-    KLOGK(KLOGK_ROUTINE, "P2 disarm locks=0x%lx td=%lx", dropped,
-          __atomic_load_n(&scope->td, __ATOMIC_RELAXED));
+    if(!fpkg_p2_scope_is_temp(scope))
+        KLOGK(KLOGK_ROUTINE, "P2 disarm locks=0x%lx td=%lx", dropped,
+              __atomic_load_n(&scope->td, __ATOMIC_RELAXED));
     if((dropped & FPKG_P2_LOCK_SBL)
     && !__atomic_sub_fetch(&shared_area.gp_probe.armed, 1, __ATOMIC_ACQ_REL))
         fpkg_p2_restore_sx(fpkg_p2_sbl_pa(), KSTUFF_GP_PROBE_POISON, 0);
@@ -2745,22 +2782,36 @@ static void fpkg_p2_drop_cleanup(uint64_t td)
         fpkg_p2_cleanup_fail(FPKG_P2_CLEANUP_FAIL_UNUSED);
 }
 
+static int fpkg_p2_scope_is_temp(const struct kstuff_fpkg_scope* scope)
+{
+    return scope && (__atomic_load_n(&scope->state, __ATOMIC_ACQUIRE) & FPKG_SCOPE_TEMP);
+}
+
 static void fpkg_p2_release_scope(struct kstuff_fpkg_scope* scope)
 {
     fpkg_p2_disarm_scope(scope, FPKG_P2_SCOPE_ALL);
     fpkg_p2_drop_cleanup(__atomic_load_n(&scope->td, __ATOMIC_ACQUIRE));
 }
 
+/* Ends a syscall's use of its scope: a temporary one goes away, a wrapper's stays until ShellCore leaves it. */
+static void fpkg_p2_finish_syscall(struct kstuff_fpkg_scope* scope)
+{
+    if(!scope)
+        return;
+    fpkg_p2_release_scope(scope);
+    if(fpkg_p2_scope_is_temp(scope))
+        (void)leave_fpkg_scope(__atomic_load_n(&scope->td, __ATOMIC_ACQUIRE),
+                               __atomic_load_n(&scope->state, __ATOMIC_ACQUIRE) & FPKG_SCOPE_KIND_MASK);
+}
+
 void fpkg_p2_syscall_exit(uint64_t flags)
 {
+    struct kstuff_fpkg_scope* scope = fpkg_p2_current_scope();
     __atomic_fetch_add(&shared_area.gp_probe.exit_hooks, 1, __ATOMIC_RELAXED);
-    KLOGK(KLOGK_ROUTINE, "P2 exit flags=0x%lx", flags);
+    if(!fpkg_p2_scope_is_temp(scope))
+        KLOGK(KLOGK_ROUTINE, "P2 exit flags=0x%lx", flags);
     if(flags & SYSCALL_EXIT_FPKG_P2_DISARM)
-    {
-        struct kstuff_fpkg_scope* scope = fpkg_p2_current_scope();
-        if(scope)
-            fpkg_p2_release_scope(scope);
-    }
+        fpkg_p2_finish_syscall(scope);
     if(flags & SYSCALL_EXIT_FPKG_P2_RESERVE)
         fpkg_p2_reserve_indices();
 }
@@ -2974,7 +3025,8 @@ void fpkg_p2_handle_sbl_gp(const uint64_t* regs, uint64_t td, uint64_t pa)
     if(foreign)
         __atomic_fetch_add(&shared_area.gp_probe.sbl_foreign, 1,
                            __ATOMIC_RELAXED);
-    KLOGK(KLOGK_ROUTINE, "P2 gp sbl td=%lx foreign=%d", td, foreign);
+    KLOGK(KLOGK_ROUTINE, "P2 gp sbl td=%lx foreign=%d unscoped=%d", td, foreign,
+          fpkg_p2_scope_is_temp(fpkg_p2_scope_slot(td)) != 0);
     // The frame is intact until we resume, so the hijack can precede the restore.
     fpkg_p2_hijack_lock_return(regs, td);
     fpkg_p2_restore_sx(pa, KSTUFF_GP_PROBE_POISON, 0);
@@ -3673,6 +3725,8 @@ void handle_fpkg_syscall(uint64_t* regs, int is_nmount, int is_fpkg)
         // Every FPKG/GAME unmount is armed, not just tracked pairs, so ClearKey's error on FD/FC or legacy fake keys cannot fail the unmount; unmount never needs "kms".
         if(fpkg_p2_arm(scope, FPKG_P2_LOCK_SBL))
             exit_flags |= SYSCALL_EXIT_FPKG_P2_DISARM;
+        else
+            fpkg_p2_finish_syscall(scope);
         // Stock cleanup_a53io_pkg_keys may put 0xfe/0xff back into the allocator, so take them again once the unmount is done.
         if(is_fpkg
         && __atomic_load_n(&shared_area.gp_probe.idx_reserved,
@@ -3680,7 +3734,7 @@ void handle_fpkg_syscall(uint64_t* regs, int is_nmount, int is_fpkg)
             exit_flags |= SYSCALL_EXIT_FPKG_P2_RESERVE;
         if(exit_flags && start_syscall_with_exit_hook(regs, exit_flags)
         && (exit_flags & SYSCALL_EXIT_FPKG_P2_DISARM))
-            fpkg_p2_release_scope(scope);
+            fpkg_p2_finish_syscall(scope);
     }
 #else
     (void)regs;
