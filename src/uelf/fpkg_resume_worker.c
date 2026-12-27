@@ -27,10 +27,10 @@ static uint64_t relocated_worker(const struct fpkg_firmware_profile *profile)
 static uint64_t relocated_ppfs_cleanup_kthread_resume(
     const struct fpkg_firmware_profile *profile)
 {
-    if(!profile->cleanup_kthread_resume_delta)
+    if(!profile->cleanup_resume)
         return 0;
     return (uint64_t)(uintptr_t)sceSblServiceMailbox
-         + profile->cleanup_kthread_resume_delta;
+         + (profile->cleanup_resume - profile->mailbox);
 }
 
 /* The UELF runs at CPL3. Arrange for the intercepted getppid syscall to
