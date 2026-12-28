@@ -38,8 +38,8 @@ static int is_resume_synthetic_or_native_fake_pair(uint32_t xts, uint32_t cmac,
             return 0;
     }
     uint8_t tmp[32];
-    return get_fake_key(idx_xts, gen_xts, tmp)
-        && get_fake_key(idx_cmac, gen_cmac, tmp);
+    return get_fake_key(idx_xts, tmp)
+        && get_fake_key(idx_cmac, tmp);
 #else
     (void)xts_index;
     (void)cmac_index;

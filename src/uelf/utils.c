@@ -6,7 +6,6 @@
 #include "structs.h"
 #include "traps.h"
 #include "fpkg.h"
-#include "syscall_fixes.h"
 
 static int copy_from_kernel_raw(void* dst, uint64_t src, uint64_t sz)
 {
@@ -89,100 +88,6 @@ __attribute__((noinline)) int virt2phys(uint64_t addr, uint64_t* phys,
         pml = next_pml & ((1ull << 52) - (1ull << 12));
     }
     METRIC_TIME(virt2phys_cycles_total, virt2phys_cycles_max, start_cycles);
-    return 0;
-}
-
-enum { USER_VA_LIMIT = 0x0000800000000000ull };
-
-int virt2phys_user(uint64_t addr, int need_write, uint64_t* phys,
-                   uint64_t* phys_limit)
-{
-    if(addr >= USER_VA_LIMIT)
-        return 0;
-    uint64_t pml = cr3_phys;
-    for(int i = 39; i >= 12; i -= 9)
-    {
-        if(pml > ((1ull << 39) - (1ull << 12)))
-            return 0;
-        uint64_t next_pml = *(uint64_t*)(DMEM + pml + ((addr & (0x1ffull << i)) >> (i - 3)));
-        if(!(next_pml & 1))
-            return 0;
-        if(!(next_pml & 4))
-            return 0;
-        if(need_write && !(next_pml & 2))
-            return 0;
-        if((next_pml & 128) || i == 12)
-        {
-            uint64_t addr1 = next_pml & ((1ull << 52) - (1ull << i));
-            addr1 |= addr & ((1ull << i) - 1);
-            if(addr1 >= (1ull << 39))
-                return 0;
-            *phys = addr1;
-            *phys_limit = (addr1 | ((1ull << i) - 1)) + 1;
-            return 1;
-        }
-        pml = next_pml & ((1ull << 52) - (1ull << 12));
-    }
-    return 0;
-}
-
-int copy_from_user_va(void* dst, uint64_t uva, uint64_t sz)
-{
-    if(sz > USER_VA_LIMIT || uva > USER_VA_LIMIT - sz)
-        return EFAULT;
-    char* p_dst = dst;
-    while(sz)
-    {
-        uint64_t phys, phys_end;
-        if(!virt2phys_user(uva, 0, &phys, &phys_end))
-            return EFAULT;
-        uint64_t chk = phys_end - phys;
-        if(sz < chk)
-            chk = sz;
-        memcpy(p_dst, DMEM + phys, chk);
-        p_dst += chk;
-        uva += chk;
-        sz -= chk;
-    }
-    return 0;
-}
-
-int user_va_writable(uint64_t uva, uint64_t sz)
-{
-    if(!sz || sz > USER_VA_LIMIT || uva > USER_VA_LIMIT - sz)
-        return EFAULT;
-    while(sz)
-    {
-        uint64_t phys, phys_end;
-        if(!virt2phys_user(uva, 1, &phys, &phys_end))
-            return EFAULT;
-        uint64_t chk = phys_end - phys;
-        if(sz < chk)
-            chk = sz;
-        uva += chk;
-        sz -= chk;
-    }
-    return 0;
-}
-
-int copy_to_user_va(uint64_t uva, const void* src, uint64_t sz)
-{
-    if(sz > USER_VA_LIMIT || uva > USER_VA_LIMIT - sz)
-        return EFAULT;
-    const char* p_src = src;
-    while(sz)
-    {
-        uint64_t phys, phys_end;
-        if(!virt2phys_user(uva, 1, &phys, &phys_end))
-            return EFAULT;
-        uint64_t chk = phys_end - phys;
-        if(sz < chk)
-            chk = sz;
-        memcpy(DMEM + phys, p_src, chk);
-        p_src += chk;
-        uva += chk;
-        sz -= chk;
-    }
     return 0;
 }
 
@@ -1273,7 +1178,7 @@ void start_syscall_with_dbgregs(uint64_t* regs, const uint64_t* dbgregs)
     }
 }
 
-#if KSTUFF_KELF_NO_TF
+#if KSTUFF_FPKG_P2
 int start_syscall_with_exit_hook(uint64_t* regs, uint64_t exit_flags)
 {
     // Same frame as start_syscall_with_dbgregs minus the DR install: had_dbregs=1 keeps pcb_flags untouched and the reset DR7 restore is a no-op under no-TF.
@@ -1303,17 +1208,9 @@ void handle_utils_trap(uint64_t* regs, uint32_t trapno)
         if(tail[1] & (SYSCALL_EXIT_FPKG_P2_DISARM | SYSCALL_EXIT_FPKG_P2_RESERVE))
             fpkg_p2_syscall_exit(tail[1]);
 #endif
-#if KSTUFF_KELF_NO_TF
-        if(tail[1] & SYSCALL_EXIT_ASLR_DISARM)
-            aslr_notf_syscall_exit(tail[1]);
-#endif
         regs[RSP] += FRAME_QWORDS * sizeof(uint64_t);
         regs[RIP] = tail[8];
         finish_npdrm_ioctl_state();
         observe_current_syscall_finish();
     }
-#if KSTUFF_KELF_NO_TF
-    else if(trapno == ASLR_NOTF_TRAP_VOP_RETURN)
-        aslr_notf_handle_vop_return(regs);
-#endif
 }

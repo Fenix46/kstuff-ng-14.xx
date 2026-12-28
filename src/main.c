@@ -414,9 +414,6 @@ int main(void)
     uint64_t p3_lock_seen[10] = {0};
     uint64_t p3_watch_seen[5] = {0};
     uint64_t p3_fself_seen[15] = {0};
-#if KSTUFF_KELF_NO_TF
-    uint64_t aslr_seen[3] = {0};
-#endif
     int p3_first_fself = 1;
     uint64_t p3_trace_seen = 0;
     pthread_t p3_klog_td;
@@ -575,24 +572,6 @@ int main(void)
         P3_STAGE(P3_ST_SCOPES);
         if(kstuff_shared_area_kernel && p3_full_pass)
             relay_p2_scopes(kdata_base, scope_seen);
-#endif
-#if KSTUFF_KELF_NO_TF && KSTUFF_FSELF_P3
-        {
-            struct kstuff_aslr_notf aslr;
-            if(p3_full_pass && kstuff_shared_area_kernel
-            && !status_copyout(kstuff_shared_area_kernel + __builtin_offsetof(struct shared_area_layout, aslr_notf),
-                               &aslr, sizeof(aslr))
-            && (aslr.gp_hits != aslr_seen[0] || aslr.hijacks != aslr_seen[1] || aslr.applied != aslr_seen[2]))
-            {
-                aslr_seen[0] = aslr.gp_hits;
-                aslr_seen[1] = aslr.hijacks;
-                aslr_seen[2] = aslr.applied;
-                DIAG_PRINTF("kstuff-ng: DIAG ASLR armed=%lu pending=%lu arm=%lu disarm=%lu gp=%lu hijacks=%lu applied=%lu\n",
-                    (unsigned long)aslr.armed, (unsigned long)aslr.pending, (unsigned long)aslr.arm_calls,
-                    (unsigned long)aslr.disarm_calls, (unsigned long)aslr.gp_hits,
-                    (unsigned long)aslr.hijacks, (unsigned long)aslr.applied);
-            }
-        }
 #endif
 #if KSTUFF_KLOGK
         struct kstuff_klogk klogk;

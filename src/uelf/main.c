@@ -127,7 +127,7 @@ void handle_syscall(uint64_t* regs, int allow_kekcall)
         METRIC_INC(syscall_fself_dispatches);
         observe_syscall_armed(KSTUFF_SYSCALL_EXECVE);
 #if KSTUFF_KELF_NO_TF
-        handle_aslr_notf_execve(regs);
+        handle_syscall_execve_notf(regs);
 #else
         handle_fself_syscall(regs);
 #endif
@@ -367,17 +367,11 @@ static int try_handle_gp_probe(uint64_t* regs)
 
 static inline int handle_kernel_trap_fast(uint64_t* regs, uint64_t rip)
 {
-#if KSTUFF_KELF_NO_TF
-    if(try_handle_aslr_notf_return(regs))
-        return 1;
-#endif
 #if KSTUFF_FPKG_P2
     if(try_handle_fpkg_p2_return(regs))
         return 1;
 #endif
 #if KSTUFF_KELF_NO_TF
-    if(try_handle_aslr_notf_gp(regs))
-        return 1;
     if(try_handle_gp_probe(regs))
         return 1;
 #endif
@@ -463,9 +457,6 @@ void handle(uint64_t* regs)
 #if KSTUFF_FSELF_P3
     // A handover or heal leaves "auth sm sx" natively free; re-plant the hook as soon as anything enters UELF.
     fself_p3_rearm();
-#endif
-#if KSTUFF_KELF_NO_TF
-    aslr_notf_rearm();
 #endif
     if(__builtin_expect(!initial_from_user && !initial_from_copyio, 1)
     && __builtin_expect(rip != (uint64_t)syscall_before && rip != (uint64_t)doreti_iret, 1)
