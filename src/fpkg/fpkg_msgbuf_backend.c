@@ -132,31 +132,33 @@ static int alias_install_1423(const struct fpkg_msgbuf_address_profile *profile,
         return FPKG_PATCH_FAILURE;
     }
     uint64_t l1 = 0, buf_desc = 0, test_desc = 0, exec_desc = 0, disp_desc = 0;
-    /* L1[1], the L2 entries we touch and the GET_MMU dispatch snapshot all
-     * live in the same contiguous dev-text window: read them in ONE A53
-     * roundtrip instead of three (~2.7 s saved). */
+    /* Read only the page-table window (L1[1] + L2[0x1C0..0x1CC], 0x2E60 B)
+     * and the GET_MMU dispatch table (0x290 B), skipping ~113 KiB of unused
+     * .text in between (~120 ms saved with 25 ms idle waits on 14.00-14.40). */
     enum {
-        PRE_READ_BASE = (int)ALIAS_1423_L1_ENTRY_VA,
-        PRE_READ_END  = (int)(ALIAS_1423_DISPATCH_VA + ALIAS_1423_DISPATCH_LEN),
-        PRE_READ_LEN  = PRE_READ_END - PRE_READ_BASE,
+        PRE_PT_BASE = (int)ALIAS_1423_L1_ENTRY_VA,
+        PRE_PT_END  = (int)(ALIAS_1423_L2_TABLE_VA + (ALIAS_1423_L2_DISP_IDX + 1U) * 8U),
+        PRE_PT_LEN  = PRE_PT_END - PRE_PT_BASE,
     };
-    uint8_t* pre = (uint8_t*)malloc(PRE_READ_LEN);
-    if (!pre ||
-        a53_transport_alias_read_1423((uint64_t)PRE_READ_BASE,
-                                      (uint64_t)PRE_READ_END, pre,
-                                      PRE_READ_LEN) != 0) {
-        free(pre);
+    uint8_t* pre_pt = (uint8_t*)malloc(PRE_PT_LEN);
+    uint8_t snapshot[ALIAS_1423_DISPATCH_LEN];
+    if (!pre_pt ||
+        a53_transport_alias_read_1423((uint64_t)PRE_PT_BASE,
+                                      (uint64_t)PRE_PT_END, pre_pt,
+                                      PRE_PT_LEN) != 0 ||
+        a53_transport_alias_read_1423(ALIAS_1423_DISPATCH_VA,
+                                      ALIAS_1423_DISPATCH_VA + ALIAS_1423_DISPATCH_LEN,
+                                      snapshot, sizeof(snapshot)) != 0) {
+        free(pre_pt);
         klog_printf("kstuff-ng: fpkg: [!] alias-1423 initial pre-read failed\n");
         return FPKG_PATCH_FAILURE;
     }
-    memcpy(&l1, pre, sizeof(l1));
-    memcpy(&buf_desc, pre + (ALIAS_1423_L2_TABLE_VA + 0x1C0U * 8U - (uint64_t)PRE_READ_BASE), sizeof(buf_desc));
-    memcpy(&test_desc, pre + (ALIAS_1423_L2_TABLE_VA + 0x1C8U * 8U - (uint64_t)PRE_READ_BASE), sizeof(test_desc));
-    memcpy(&exec_desc, pre + (ALIAS_1423_L2_TABLE_VA + 0x1C9U * 8U - (uint64_t)PRE_READ_BASE), sizeof(exec_desc));
-    memcpy(&disp_desc, pre + (ALIAS_1423_L2_TABLE_VA + ALIAS_1423_L2_DISP_IDX * 8U - (uint64_t)PRE_READ_BASE), sizeof(disp_desc));
-    uint8_t snapshot[ALIAS_1423_DISPATCH_LEN];
-    memcpy(snapshot, pre + (ALIAS_1423_DISPATCH_VA - (uint64_t)PRE_READ_BASE), sizeof(snapshot));
-    free(pre);
+    memcpy(&l1, pre_pt, sizeof(l1));
+    memcpy(&buf_desc, pre_pt + (ALIAS_1423_L2_TABLE_VA + 0x1C0U * 8U - (uint64_t)PRE_PT_BASE), sizeof(buf_desc));
+    memcpy(&test_desc, pre_pt + (ALIAS_1423_L2_TABLE_VA + 0x1C8U * 8U - (uint64_t)PRE_PT_BASE), sizeof(test_desc));
+    memcpy(&exec_desc, pre_pt + (ALIAS_1423_L2_TABLE_VA + 0x1C9U * 8U - (uint64_t)PRE_PT_BASE), sizeof(exec_desc));
+    memcpy(&disp_desc, pre_pt + (ALIAS_1423_L2_TABLE_VA + ALIAS_1423_L2_DISP_IDX * 8U - (uint64_t)PRE_PT_BASE), sizeof(disp_desc));
+    free(pre_pt);
     if ((l1 & 3ULL) != 3ULL ||
         (l1 & 0x0000FFFFFFFFF000ULL) != 0x88002000ULL) {
         klog_printf("kstuff-ng: fpkg: [!] alias-1423 L1[1] mismatch: 0x%llx\n",
@@ -233,10 +235,10 @@ static int alias_install_1423(const struct fpkg_msgbuf_address_profile *profile,
         return FPKG_PATCH_FAILURE;
     }
 
-    /* Start fast on attempt 1 (0x20000 = ~162 ms, ~22k writes on 14.40) and
+    /* Start fast on attempt 1 (0x10000 = ~81 ms, ~11k writes on 14.40) and
      * escalate to the full loaded A53 image (0x171140, ~1864 ms) on retries. */
     static const uint64_t race_copy_lens[3] = {
-        0x20000ULL,
+        0x10000ULL,
         0x60000ULL,
         0x171140ULL,
     };

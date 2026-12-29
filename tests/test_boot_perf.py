@@ -174,9 +174,11 @@ class BootPerfTests(unittest.TestCase):
         self.assertIn("DIAG RACE done target=0x%lx cmd=0x%x copy=0x%lx result=%d ms=%lu", transport)
         self.assertIn("DIAG WORKER done result=0 polled=1 ms=%lu", transport)
         self.assertIn("last < ALIAS_1423_RACE_COPY_MIN || last > ALIAS_1423_RACE_COPY_FULL", transport)
-        self.assertIn("0x20000ULL,", backend)
+        self.assertIn("0x10000ULL,", backend)
         self.assertIn("0x60000ULL,", backend)
         self.assertIn("0x171140ULL,", backend)
+        self.assertIn("PRE_PT_LEN", backend)
+        self.assertNotIn("PRE_READ_LEN", backend)
         self.assertIn("a53_transport_alias_race_1423_ex(", backend)
         self.assertIn("a53_transport_last_alias_error()", backend)
         self.assertIn("fpkg_notify_critical(", backend)
@@ -212,7 +214,8 @@ class BootPerfTests(unittest.TestCase):
         mgr = (REPO_ROOT / "src/fpkg/fpkg_manager.c").read_text(encoding="utf-8")
         self.assertIn("APPSWAP_SLOW_QUIET_POLLS = 50U", mgr)
         self.assertIn("APPSWAP_SLOW_MIN_HOLD_POLLS = 150U", mgr)
-        self.assertIn("const unsigned min_hold_polls = (fw == 0x1442U) ? APPSWAP_SLOW_MIN_HOLD_POLLS : 0U;", mgr)
+        self.assertIn("const int slow_wake = fw == 0x1442U;", mgr)
+        self.assertIn("const unsigned min_hold_polls = slow_wake ? APPSWAP_SLOW_MIN_HOLD_POLLS : 0U;", mgr)
 
 
 if __name__ == "__main__":
