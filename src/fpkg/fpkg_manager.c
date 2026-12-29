@@ -997,8 +997,8 @@ static int wait_for_appswap_a53mm_idle(struct power_monitor_state *monitor)
 {
     enum {
         APPSWAP_TRACK_MAX = 32U,
-        APPSWAP_IDLE_POLLS_INITIAL = 15U,
-        APPSWAP_IDLE_POLLS_AFTER_ACTIVE = 20U,
+        APPSWAP_IDLE_POLLS_INITIAL = 5U,
+        APPSWAP_IDLE_POLLS_AFTER_ACTIVE = 12U,
         /* The ShellCore gate gives up after 60 s and a 14.23 alias-L2
          * install takes about 21 s, so leave room for both. */
         APPSWAP_MAX_WAIT_POLLS = 250U,

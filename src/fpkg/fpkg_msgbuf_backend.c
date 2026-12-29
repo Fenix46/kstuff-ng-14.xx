@@ -235,10 +235,10 @@ static int alias_install_1423(const struct fpkg_msgbuf_address_profile *profile,
         return FPKG_PATCH_FAILURE;
     }
 
-    /* Start fast on attempt 1 (0x20000 = ~162 ms, ~22k writes on 14.40) and
+    /* Start fast on attempt 1 (0x10000 = ~81 ms, ~11k writes on 14.40) and
      * escalate to the full loaded A53 image (0x171140, ~1864 ms) on retries. */
     static const uint64_t race_copy_lens[3] = {
-        0x20000ULL,
+        0x10000ULL,
         0x60000ULL,
         0x171140ULL,
     };

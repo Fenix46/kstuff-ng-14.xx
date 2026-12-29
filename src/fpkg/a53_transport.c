@@ -2157,7 +2157,7 @@ static int coredump_task_layout_known(void) {
 #define FPKG_COREDUMP_IDLE_MS 100U
 #endif
 #ifndef FPKG_COREDUMP_IDLE_FAST_MS
-#define FPKG_COREDUMP_IDLE_FAST_MS 25U
+#define FPKG_COREDUMP_IDLE_FAST_MS 10U
 #endif
 
 /* FINISH zeroes the state, and a task still queued then would start a new
