@@ -389,6 +389,13 @@ enum {
     MP4_TASK_CONTEXT_OFF = 0x6f8,
 };
 
+/* 14.42 hit compatibility issues with MP4 fast-notify bit 0x10 and 25 ms
+ * coredump idle waits (1707259); keep them enabled only on 14.00-14.40. */
+static int mp4_fast_path_allowed(void) {
+    const uint32_t fw = kernel_get_fw_version() >> 16;
+    return fw >= 0x1400U && fw <= 0x1440U;
+}
+
 static int initialize_mailbox(void) {
     struct timespec mb_t0 = {0, 0}, mb_t1 = {0, 0};
     (void)clock_gettime(CLOCK_MONOTONIC, &mb_t0);
@@ -398,6 +405,7 @@ static int initialize_mailbox(void) {
     int fd = -1;
     int kq = -1;
     int started = 0;
+    int fast_poll = 0;
     uint8_t mp4_snapshot[0x1000];
 
     if (revoke(path) < 0)
@@ -429,18 +437,61 @@ static int initialize_mailbox(void) {
         goto out;
     }
     started = 1;
+    if (mp4_fast_path_allowed()) {
+        /* On 14.00-14.40 MP4 layouts, state bit 0x10 skips the coredump
+         * task's 1 s notification delay and suppresses kevent, so poll the
+         * mailbox state/flags slots instead of waiting on kevent. 14.42 stays
+         * on stock kevent (1707259). */
+        uint64_t task_ctx = 0;
+        uint32_t cur_state = 0;
+        if (kread64_checked(g_mp4sc + MP4_TASK_CONTEXT_OFF, &task_ctx) == 0 &&
+            task_ctx == g_mp4sc &&
+            kread32_checked(g_mp4sc + MP4_STATE_OFF, &cur_state) == 0 &&
+            kwrite32(g_mp4sc + MP4_STATE_OFF, cur_state | 0x10U) == 0)
+            fast_poll = 1;
+    }
 
-    struct timespec timeout = {10, 0};
-    int events = kevent_retry_eintr(kq, NULL, 0, &event, 1, &timeout);
-    if (events <= 0 || (event.flags & EV_ERROR) != 0) {
-        if (events == 0)
-            klog_printf("kstuff-ng: fpkg: [!] timeout waiting for the initial coredump event\n");
-        else if (events < 0)
-            klog_perror("kstuff-ng: fpkg: [!] initial coredump event");
-        else
-            klog_printf("kstuff-ng: fpkg: [!] initial coredump event error: %ld\n",
-                   (long)event.data);
-        goto out;
+    if (fast_poll) {
+        struct timespec p0 = {0, 0}, now = {0, 0};
+        const int have_clock = clock_gettime(CLOCK_MONOTONIC, &p0) == 0;
+        int ready = 0;
+        for (int polls = 0;; ++polls) {
+            uint32_t st = 0, fl = 0;
+            if (kread32_checked(g_mp4sc + MP4_STATE_OFF, &st) == 0 &&
+                kread32_checked(g_mp4sc + MP4_FLAGS_OFF, &fl) == 0) {
+                uint32_t ph = (st & 0xffffU) & ~0x10U;
+                if ((fl & 0xffffU) == 0x212U &&
+                    (ph == 3U || ph == 7U || ph == 0xfU)) {
+                    ready = 1;
+                    break;
+                }
+            }
+            int64_t ms = polls;
+            if (have_clock && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+                ms = (int64_t)(now.tv_sec - p0.tv_sec) * 1000LL
+                   + (int64_t)(now.tv_nsec - p0.tv_nsec) / 1000000LL;
+            }
+            if (ms >= 10000LL || polls >= 10000)
+                break;
+            usleep(ms < 25LL ? 200U : 1000U);
+        }
+        if (!ready) {
+            klog_printf("kstuff-ng: fpkg: [!] timeout polling the initial coredump state\n");
+            goto out;
+        }
+    } else {
+        struct timespec timeout = {10, 0};
+        int events = kevent_retry_eintr(kq, NULL, 0, &event, 1, &timeout);
+        if (events <= 0 || (event.flags & EV_ERROR) != 0) {
+            if (events == 0)
+                klog_printf("kstuff-ng: fpkg: [!] timeout waiting for the initial coredump event\n");
+            else if (events < 0)
+                klog_perror("kstuff-ng: fpkg: [!] initial coredump event");
+            else
+                klog_printf("kstuff-ng: fpkg: [!] initial coredump event error: %ld\n",
+                       (long)event.data);
+            goto out;
+        }
     }
     if (ioctl(fd, IOCTL_ALTER_STATE, context) < 0) {
         klog_perror("kstuff-ng: fpkg: [!] ioctl ALTER_STATE");
@@ -584,8 +635,8 @@ out:
         const int64_t mb_ns = (int64_t)(mb_t1.tv_sec - mb_t0.tv_sec) * 1000000000LL
                             + (int64_t)(mb_t1.tv_nsec - mb_t0.tv_nsec);
         const uint64_t mb_ms = mb_ns > 0 ? (uint64_t)(mb_ns / 1000000LL) : 0;
-        klog_printf("kstuff-ng: DIAG MAILBOX done result=%d ms=%lu\n",
-                    result, (unsigned long)mb_ms);
+        klog_printf("kstuff-ng: DIAG MAILBOX done result=%d ms=%lu fast_poll=%d\n",
+                    result, (unsigned long)mb_ms, fast_poll);
     }
     return result;
 }
@@ -2108,12 +2159,18 @@ static int coredump_task_layout_known(void) {
 #ifndef FPKG_COREDUMP_IDLE_MS
 #define FPKG_COREDUMP_IDLE_MS 100U
 #endif
+#ifndef FPKG_COREDUMP_IDLE_FAST_MS
+#define FPKG_COREDUMP_IDLE_FAST_MS 25U
+#endif
 
 /* FINISH zeroes the state, and a task still queued then would start a new
  * coredump, so require the queue to stay empty for a true monotonic window. */
 static int wait_coredump_task_idle(void) {
-    enum { IDLE_MS = FPKG_COREDUMP_IDLE_MS, MAX_MS = 2000 };
-    const uint64_t idle_ns = (uint64_t)IDLE_MS * 1000000ULL;
+    enum { MAX_MS = 2000 };
+    const int fast_idle = mp4_fast_path_allowed();
+    const int idle_ms = (int)(fast_idle ? FPKG_COREDUMP_IDLE_FAST_MS
+                                        : FPKG_COREDUMP_IDLE_MS);
+    const uint64_t idle_ns = (uint64_t)idle_ms * 1000000ULL;
     const uint64_t max_ns = (uint64_t)MAX_MS * 1000000ULL;
     const uint64_t start_ns = alias_1423_now_ns();
     const int have_clock = start_ns != 0;
@@ -2135,7 +2192,7 @@ static int wait_coredump_task_idle(void) {
             } else if (now_ns >= idle_since_ns && now_ns - idle_since_ns >= idle_ns) {
                 return 0;
             }
-        } else if (++idle_ticks >= IDLE_MS) {
+        } else if (++idle_ticks >= idle_ms) {
             return 0;
         }
         if (have_clock && now_ns >= start_ns && now_ns - start_ns >= max_ns)
@@ -2161,7 +2218,8 @@ _Static_assert(0x58U + sizeof(struct fpkg_bootstrap_deci_result) ==
 static int alias_1423_wait_reply(uint64_t reply, uint32_t min_text,
                                  uint64_t worker_nonce,
                                  struct fpkg_bootstrap_worker_result *worker_out) {
-    enum { MAX_MS = 15000, INVALID_WORKER_IDLE_MS = 500 };
+    enum { MAX_MS = 15000, INVALID_WORKER_IDLE_MS = 500, FAST_POLL_MS = 25 };
+    const int fast_poll_reply = mp4_fast_path_allowed();
     const uint64_t start_ms = alias_1423_now_ms();
     const int have_clock = start_ms != 0;
     uint64_t bad_idle_since_ms = 0;
@@ -2240,7 +2298,7 @@ static int alias_1423_wait_reply(uint64_t reply, uint32_t min_text,
                 (unsigned long)elapsed_ms);
             return -1;
         }
-        usleep(1000U);
+        usleep((fast_poll_reply && elapsed_ms < FAST_POLL_MS) ? 200U : 1000U);
     }
 }
 
