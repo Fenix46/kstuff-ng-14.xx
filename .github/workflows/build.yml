@@ -70,7 +70,7 @@ jobs:
           test -f module/isa-l_crypto/include/isa-l_crypto/aes_xts.h
 
       - name: Build payload
-        run: make -j"$(nproc)" KSTUFF_P3_FILE_LOG=1
+        run: make -j"$(nproc)"
 
       - name: Package payload
         run: |
