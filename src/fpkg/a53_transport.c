@@ -437,11 +437,8 @@ static int initialize_mailbox(void) {
         goto out;
     }
     started = 1;
-    if (mp4_fast_path_allowed()) {
-        /* On 14.00-14.40 MP4 layouts, state bit 0x10 skips the coredump
-         * task's 1 s notification delay and suppresses kevent, so poll the
-         * mailbox state/flags slots instead of waiting on kevent. 14.42 stays
-         * on stock kevent (1707259). */
+    if (0 && mp4_fast_path_allowed()) {
+        /* Disabled while isolating 14.40 alias-1423 worker timeout. */
         uint64_t task_ctx = 0;
         uint32_t cur_state = 0;
         if (kread64_checked(g_mp4sc + MP4_TASK_CONTEXT_OFF, &task_ctx) == 0 &&
@@ -2291,6 +2288,18 @@ static int alias_1423_wait_reply(uint64_t reply, uint32_t min_text,
         }
         if (elapsed_ms >= MAX_MS) {
             (void)kread32_checked(g_mp4sc + MP4_TASK_PENDING_OFF, &last_pending);
+            if (worker_nonce) {
+                uint32_t st = 0, fl = 0, seq = 0, cmd = 0;
+                (void)kread32_checked(g_mp4sc + MP4_STATE_OFF, &st);
+                (void)kread32_checked(g_mp4sc + MP4_FLAGS_OFF, &fl);
+                (void)kread32_checked(g_mp4sc + 0x160, &seq);
+                (void)kread32_checked(g_mp4sc + 0x164, &cmd);
+                klog_printf("kstuff-ng: DIAG WORKERFAIL st=0x%x fl=0x%x p=0x%x seq=0x%x cmd=0x%x r0=%02x%02x%02x%02x r8=%02x%02x%02x%02x r60=%02x%02x%02x%02x\n",
+                            st, fl, last_pending, seq, cmd,
+                            hdr[0], hdr[1], hdr[2], hdr[3],
+                            hdr[8], hdr[9], hdr[10], hdr[11],
+                            hdr[0x60], hdr[0x61], hdr[0x62], hdr[0x63]);
+            }
             set_alias_error(
                 "%s timeout m=0x%x psz=0x%x p=0x%x ms=%lu",
                 worker_nonce ? "worker" : "read",
