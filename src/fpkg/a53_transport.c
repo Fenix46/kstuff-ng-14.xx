@@ -389,8 +389,10 @@ enum {
     MP4_TASK_CONTEXT_OFF = 0x6f8,
 };
 
-/* 14.42 hit compatibility issues with MP4 fast-notify bit 0x10 and 25 ms
- * coredump idle waits (1707259); keep them enabled only on 14.00-14.40. */
+/* 14.42 hit compatibility issues with 25 ms coredump idle waits (1707259),
+ * and 14.40 failed 2/2 worker invocations when MP4 fast-notify bit 0x10
+ * bypassed kevent in initialize_mailbox(). Keep initialize_mailbox() on stock
+ * kevent everywhere, and gate fast idle/reply-poll tuning to 14.00-14.40. */
 static int mp4_fast_path_allowed(void) {
     const uint32_t fw = kernel_get_fw_version() >> 16;
     return fw >= 0x1400U && fw <= 0x1440U;
@@ -405,7 +407,6 @@ static int initialize_mailbox(void) {
     int fd = -1;
     int kq = -1;
     int started = 0;
-    int fast_poll = 0;
     uint8_t mp4_snapshot[0x1000];
 
     if (revoke(path) < 0)
@@ -437,58 +438,18 @@ static int initialize_mailbox(void) {
         goto out;
     }
     started = 1;
-    if (0 && mp4_fast_path_allowed()) {
-        /* Disabled while isolating 14.40 alias-1423 worker timeout. */
-        uint64_t task_ctx = 0;
-        uint32_t cur_state = 0;
-        if (kread64_checked(g_mp4sc + MP4_TASK_CONTEXT_OFF, &task_ctx) == 0 &&
-            task_ctx == g_mp4sc &&
-            kread32_checked(g_mp4sc + MP4_STATE_OFF, &cur_state) == 0 &&
-            kwrite32(g_mp4sc + MP4_STATE_OFF, cur_state | 0x10U) == 0)
-            fast_poll = 1;
-    }
 
-    if (fast_poll) {
-        struct timespec p0 = {0, 0}, now = {0, 0};
-        const int have_clock = clock_gettime(CLOCK_MONOTONIC, &p0) == 0;
-        int ready = 0;
-        for (int polls = 0;; ++polls) {
-            uint32_t st = 0, fl = 0;
-            if (kread32_checked(g_mp4sc + MP4_STATE_OFF, &st) == 0 &&
-                kread32_checked(g_mp4sc + MP4_FLAGS_OFF, &fl) == 0) {
-                uint32_t ph = (st & 0xffffU) & ~0x10U;
-                if ((fl & 0xffffU) == 0x212U &&
-                    (ph == 3U || ph == 7U || ph == 0xfU)) {
-                    ready = 1;
-                    break;
-                }
-            }
-            int64_t ms = polls;
-            if (have_clock && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
-                ms = (int64_t)(now.tv_sec - p0.tv_sec) * 1000LL
-                   + (int64_t)(now.tv_nsec - p0.tv_nsec) / 1000000LL;
-            }
-            if (ms >= 10000LL || polls >= 10000)
-                break;
-            usleep(ms < 25LL ? 200U : 1000U);
-        }
-        if (!ready) {
-            klog_printf("kstuff-ng: fpkg: [!] timeout polling the initial coredump state\n");
-            goto out;
-        }
-    } else {
-        struct timespec timeout = {10, 0};
-        int events = kevent_retry_eintr(kq, NULL, 0, &event, 1, &timeout);
-        if (events <= 0 || (event.flags & EV_ERROR) != 0) {
-            if (events == 0)
-                klog_printf("kstuff-ng: fpkg: [!] timeout waiting for the initial coredump event\n");
-            else if (events < 0)
-                klog_perror("kstuff-ng: fpkg: [!] initial coredump event");
-            else
-                klog_printf("kstuff-ng: fpkg: [!] initial coredump event error: %ld\n",
-                       (long)event.data);
-            goto out;
-        }
+    struct timespec timeout = {10, 0};
+    int events = kevent_retry_eintr(kq, NULL, 0, &event, 1, &timeout);
+    if (events <= 0 || (event.flags & EV_ERROR) != 0) {
+        if (events == 0)
+            klog_printf("kstuff-ng: fpkg: [!] timeout waiting for the initial coredump event\n");
+        else if (events < 0)
+            klog_perror("kstuff-ng: fpkg: [!] initial coredump event");
+        else
+            klog_printf("kstuff-ng: fpkg: [!] initial coredump event error: %ld\n",
+                   (long)event.data);
+        goto out;
     }
     if (ioctl(fd, IOCTL_ALTER_STATE, context) < 0) {
         klog_perror("kstuff-ng: fpkg: [!] ioctl ALTER_STATE");
@@ -632,8 +593,8 @@ out:
         const int64_t mb_ns = (int64_t)(mb_t1.tv_sec - mb_t0.tv_sec) * 1000000000LL
                             + (int64_t)(mb_t1.tv_nsec - mb_t0.tv_nsec);
         const uint64_t mb_ms = mb_ns > 0 ? (uint64_t)(mb_ns / 1000000LL) : 0;
-        klog_printf("kstuff-ng: DIAG MAILBOX done result=%d ms=%lu fast_poll=%d\n",
-                    result, (unsigned long)mb_ms, fast_poll);
+        klog_printf("kstuff-ng: DIAG MAILBOX done result=%d ms=%lu\n",
+                    result, (unsigned long)mb_ms);
     }
     return result;
 }

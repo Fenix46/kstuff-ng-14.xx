@@ -1009,8 +1009,8 @@ static int wait_for_appswap_a53mm_idle(struct power_monitor_state *monitor)
          * A53 ZCN errors and a wedged storage stack on 14.42. Keep a longer
          * quiet window and a minimum hold (100 ms poll tick), while capping
          * max wait at 30 s so APPSWAP wait + A53 reinstall fit inside the
-         * 60 s ShellCore gate timeout. 14.40 uses the same 1.5s/2.0s quiet
-         * window as 14.23 (saving ~3-3.5 s per wake). */
+         * 60 s ShellCore gate timeout. 14.00-14.40 use a 0.5s/1.2s quiet
+         * window (hardware-verified on 14.40, saving ~3.5-4.5 s per wake). */
         APPSWAP_SLOW_QUIET_POLLS = 50U,
         APPSWAP_SLOW_MIN_HOLD_POLLS = 150U,
         APPSWAP_SLOW_MAX_WAIT_POLLS = 300U,
